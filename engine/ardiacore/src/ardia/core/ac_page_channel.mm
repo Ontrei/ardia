@@ -394,7 +394,9 @@ void PageChannel::EnterPictureInPictureInDocument(
     page = MainPage();
   }
   if (!page && !document && main_unchanged) {
-    EnterPictureInPictureInChildFrames(PictureInPictureChildFrames(click), 0,
+    const int attempt = ++last_child_picture_in_picture_attempt_;
+    EnterPictureInPictureInChildFrames(attempt,
+                                       PictureInPictureChildFrames(click), 0,
                                        click, std::move(opened));
     return;
   }
@@ -450,6 +452,7 @@ PageChannel::PictureInPictureChildFrames(base::TimeTicks click) {
 }
 
 void PageChannel::EnterPictureInPictureInChildFrames(
+    int attempt,
     std::vector<content::GlobalRenderFrameHostId> frames,
     size_t next,
     base::TimeTicks click,
@@ -460,21 +463,26 @@ void PageChannel::EnterPictureInPictureInChildFrames(
     if (!ChildFrameMayEnterPictureInPicture(frame, click)) {
       continue;
     }
-    child_picture_in_picture_page_ = PageOf(frame);
-    if (!child_picture_in_picture_page_) {
+    mojo::AssociatedRemote<mojom::ACPage>& page =
+        child_picture_in_picture_pages_[attempt];
+    page = PageOf(frame);
+    if (!page) {
       continue;
     }
-    child_picture_in_picture_page_->PictureInPictureDocument(base::BindOnce(
-        &PageChannel::EnterPictureInPictureInChildFrame,
-        weak_factory_.GetWeakPtr(), std::move(frames), next, click,
-        std::move(opened)));
+    page->PictureInPictureDocument(mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+        base::BindPostTaskToCurrentDefault(base::BindOnce(
+            &PageChannel::EnterPictureInPictureInChildFrame,
+            weak_factory_.GetWeakPtr(), attempt, std::move(frames), next,
+            click, std::move(opened))),
+        std::optional<std::string>()));
     return;
   }
-  child_picture_in_picture_page_.reset();
+  child_picture_in_picture_pages_.erase(attempt);
   std::move(opened).Run(false);
 }
 
 void PageChannel::EnterPictureInPictureInChildFrame(
+    int attempt,
     std::vector<content::GlobalRenderFrameHostId> frames,
     size_t index,
     base::TimeTicks click,
@@ -482,15 +490,38 @@ void PageChannel::EnterPictureInPictureInChildFrame(
     const std::optional<std::string>& document) {
   content::RenderFrameHost* frame =
       content::RenderFrameHost::FromID(frames[index]);
-  if (!document || !child_picture_in_picture_page_ ||
-      !MainDocumentUnchangedSince(click) ||
+  auto page = child_picture_in_picture_pages_.find(attempt);
+  if (!document || page == child_picture_in_picture_pages_.end() ||
+      !page->second || !MainDocumentUnchangedSince(click) ||
       !ChildFrameMayEnterPictureInPicture(frame, click)) {
-    EnterPictureInPictureInChildFrames(std::move(frames), index + 1, click,
-                                       std::move(opened));
+    EnterPictureInPictureInChildFrames(attempt, std::move(frames), index + 1,
+                                       click, std::move(opened));
     return;
   }
-  child_picture_in_picture_page_->EnterPictureInPictureForUser(
-      *document, std::move(opened));
+  page->second->EnterPictureInPictureForUser(
+      *document,
+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+          base::BindPostTaskToCurrentDefault(base::BindOnce(
+              &PageChannel::EnteredPictureInPictureInChildFrame,
+              weak_factory_.GetWeakPtr(), attempt, std::move(frames), index,
+              click, std::move(opened))),
+          false));
+}
+
+void PageChannel::EnteredPictureInPictureInChildFrame(
+    int attempt,
+    std::vector<content::GlobalRenderFrameHostId> frames,
+    size_t index,
+    base::TimeTicks click,
+    base::OnceCallback<void(bool)> opened,
+    bool entered) {
+  if (!entered) {
+    EnterPictureInPictureInChildFrames(attempt, std::move(frames), index + 1,
+                                       click, std::move(opened));
+    return;
+  }
+  child_picture_in_picture_pages_.erase(attempt);
+  std::move(opened).Run(true);
 }
 
 void PageChannel::MediaStartedPlaying(const MediaPlayerInfo& video_type,

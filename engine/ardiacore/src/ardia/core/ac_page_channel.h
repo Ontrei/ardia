@@ -117,16 +117,25 @@ class PageChannel : public content::WebContentsObserver,
   std::vector<content::GlobalRenderFrameHostId> PictureInPictureChildFrames(
       base::TimeTicks click);
   void EnterPictureInPictureInChildFrames(
+      int attempt,
       std::vector<content::GlobalRenderFrameHostId> frames,
       size_t next,
       base::TimeTicks click,
       base::OnceCallback<void(bool)> opened);
   void EnterPictureInPictureInChildFrame(
+      int attempt,
       std::vector<content::GlobalRenderFrameHostId> frames,
       size_t index,
       base::TimeTicks click,
       base::OnceCallback<void(bool)> opened,
       const std::optional<std::string>& document);
+  void EnteredPictureInPictureInChildFrame(
+      int attempt,
+      std::vector<content::GlobalRenderFrameHostId> frames,
+      size_t index,
+      base::TimeTicks click,
+      base::OnceCallback<void(bool)> opened,
+      bool entered);
   void ForgetPlayingVideo(const content::MediaPlayerId& id);
 
   struct Held {
@@ -139,7 +148,9 @@ class PageChannel : public content::WebContentsObserver,
 
   content::RenderFrameHostReceiverSet<mojom::ACPageHost> receivers_;
   mojo::AssociatedRemote<mojom::ACPage> main_page_;
-  mojo::AssociatedRemote<mojom::ACPage> child_picture_in_picture_page_;
+  std::map<int, mojo::AssociatedRemote<mojom::ACPage>>
+      child_picture_in_picture_pages_;
+  int last_child_picture_in_picture_attempt_ = 0;
   std::map<content::GlobalRenderFrameHostId, std::map<int, base::TimeTicks>>
       playing_video_;
   content::GlobalRenderFrameHostId main_page_frame_;
